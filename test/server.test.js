@@ -299,3 +299,64 @@ test('loads runtime config from .env values and rejects missing required setting
     /Missing required configuration/,
   );
 });
+
+test('does not crash when an upstream stream fails after response headers are sent', async (t) => {
+  const upstream = http.createServer((req, res) => {
+    void req.resume();
+    res.writeHead(200, {
+      'content-type': 'text/event-stream',
+      'cache-control': 'no-cache',
+      connection: 'keep-alive',
+    });
+    res.write('data: {"id":"x","object":"chat.completion.chunk","created":1,"model":"claude-sonnet-4-6","choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":null}]}\n\n');
+    setTimeout(() => {
+      res.socket.destroy(new Error('boom'));
+    }, 20);
+  });
+
+  const upstreamBaseUrl = await listen(upstream);
+  t.after(() => upstream.close());
+
+  const app = createApp({
+    upstreamBaseUrl,
+    upstreamApiKey: 'sk-testjp',
+    maxSessions: 10,
+  });
+  const baseUrl = await listen(app.server);
+  t.after(() => app.close());
+
+  let uncaughtError = null;
+  const handleUncaught = (error) => {
+    uncaughtError = error;
+  };
+  process.once('uncaughtException', handleUncaught);
+  t.after(() => {
+    process.removeListener('uncaughtException', handleUncaught);
+  });
+
+  const response = await fetch(`${baseUrl}/v1/messages`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-api-key': 'local-test-key',
+      'anthropic-version': '2023-06-01',
+    },
+    body: JSON.stringify({
+      model: 'claude-sonnet-4-6',
+      max_tokens: 256,
+      stream: true,
+      messages: [
+        {
+          role: 'user',
+          content: 'say hi',
+        },
+      ],
+    }),
+  });
+
+  assert.equal(response.status, 200);
+  await response.body?.cancel();
+
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.equal(uncaughtError, null);
+});

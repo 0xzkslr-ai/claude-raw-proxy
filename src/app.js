@@ -475,6 +475,8 @@ export function createApp({
   const store = createSessionStore(maxSessions);
 
   const server = http.createServer(async (req, res) => {
+    let activeSession = null;
+
     try {
       const url = new URL(req.url, 'http://127.0.0.1');
 
@@ -526,6 +528,7 @@ export function createApp({
             error: null,
           },
         };
+        activeSession = session;
         store.add(session);
 
         let upstreamResponse;
@@ -576,6 +579,20 @@ export function createApp({
 
       writeJson(res, 404, { error: 'Not found' });
     } catch (error) {
+      if (activeSession) {
+        activeSession.response.error = String(error);
+        if (!activeSession.endedAt) {
+          finalizeSession(activeSession);
+        }
+      }
+
+      if (res.headersSent || res.writableEnded) {
+        if (!res.destroyed && !res.writableEnded) {
+          res.end();
+        }
+        return;
+      }
+
       writeJson(res, 500, { error: 'Internal server error', detail: String(error) });
     }
   });
